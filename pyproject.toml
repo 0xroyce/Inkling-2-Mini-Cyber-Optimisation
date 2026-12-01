@@ -1,0 +1,24 @@
+[project]
+name = "inkling-2-mini-cyber-optimisation"
+version = "1.0.0"
+description = "Apple Silicon MLX & MTPLX inference optimization, LoRA splicing, and benchmark suite for Inkling-2-Mini-Cyber (2.4x-3.1x decode, 3.5x cold prefill, 10.4x prefix-cache TTFT)"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "0xroyce" }]
+requires-python = ">=3.11"
+dependencies = [
+    "hf-xet>=1.0.0",
+    "huggingface-hub>=1.0.0",
+    "mlx==0.32.2",
+    "mlx-lm>=0.31.0,<0.32.0",
+    "mtplx>=2.13.3",
+    "numpy>=2.0.0",
+    "safetensors>=0.6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation"
+Repository = "https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation"
+
+[tool.uv]
+managed = true

@@ -1,0 +1,206 @@
+# Inkling-2-Mini-Cyber Optimisation (Apple Silicon)
+
+**Author:** [0xroyce](https://github.com/0xroyce)  
+**Repository:** [https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation](https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation)
+
+End-to-end Apple Silicon inference optimization, zero-quality-loss LoRA splicing, hardware roofline profiling, and reproducible benchmarking for [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) (built on Thinking Machines Lab's 26.4B looped sparse MoE `thinkingmachines/Inkling-2-Mini`).
+
+Measured on an **Apple M3 Max (14-core CPU, 30-core GPU, 36 GB Unified Memory, 300 GB/s)**:
+
+| Metric | LM Studio Baseline (`AP-Q3_K_XL` GGUF) | Optimized (`MTPLX 2.13.3` + 8-bit Attn + Native MTP) | Speedup |
+|---|---:|---:|---:|
+| **Short Decode** *(44 → 256 tok)* | 23.26 tok/s | **56.41 tok/s** | **2.43× (+142.5%)** |
+| **Medium Decode** *(1.8K → 256 tok)* | 21.95 tok/s | **58.13 tok/s** | **2.65× (+164.8%)** |
+| **Long Decode** *(7.1K → 256 tok)* | 20.59 tok/s | **64.51 tok/s** *(68.4 peak)* | **3.13× (+213.3%)** |
+| **7.1K Cold Prefill (TTFT)** | 51.04s *(139 tok/s)* | **14.41s** *(492 tok/s)* | **3.54× faster** |
+| **98%-Shared Prefix TTFT** | 3.22s | **0.31s** | **10.4× faster** |
+| **Warm / SSD-Cached 7.1K TTFT** | 0.25s *(RAM only)* | **0.07s RAM / 1.31s SSD** | **719× vs. cold** |
+| **Weight Precision** | 3-bit mixed GGUF (`iq3_xxs`/`q3_K`) | **Native `nvfp4` MoE + 8-bit attention** | **Higher precision** |
+
+---
+
+## Quickstart
+
+Requires **macOS on Apple Silicon** (32 GB+ Unified Memory recommended for `optimized-speed`, 24 GB+ for `bare-speed`) and [`uv`](https://docs.astral.sh/uv/).
+
+### 1. Install, Download & Splice (~16 GiB download)
+
+```bash
+git clone https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation.git
+cd Inkling-2-Mini-Cyber-Optimisation
+
+# Default: zero-loss 8-bit attention + native NVFP4 MoE + 54-tensor block-8 MTP (56–68 tok/s)
+./setup.sh
+```
+
+Other supported recipes:
+
+```bash
+./setup.sh --recipe speed-head4        # 8-bit attn + 4-bit MSE head/embed (up to 61.4 tok/s @ 1.8K, -0.9 GB RAM)
+./setup.sh --recipe cyber-bare-speed   # 24 GB Mac tier: 4-bit non-Cyber attn/head/embed + 8-bit Cyber wo_ud (-1.15 GB RAM, 13.8s 7K TTFT)
+./setup.sh --recipe optimized-quality  # BF16 attention + NVFP4 MoE + MTP (highest precision)
+./setup.sh --recipe lmstudio-mlx       # Native MLX-4bit pack for LM Studio GUI (~32 tok/s)
+```
+
+> **macOS Power Mode Tip (measured +55% swing!):** On MacBook Pro with Apple Silicon, verify macOS is **not** in Low Power Mode (`pmset -g | grep powermode` should show `0` Automatic or `2` High Power — **not** `1` Low Power). We measured `powermode 1` on AC Power silently throttling the exact same model from **57.06 → 36.24 tok/s** (`42.0 → 65.1 ms/round`, `-36.5%`).
+
+### 2. Start the Optimized Local Server
+
+```bash
+./serve.sh
+```
+
+Defaults to `http://127.0.0.1:8000` with `CTX_SIZE=65536` (64K context uses only ~2 GiB KV cache because 20 of 24 layers use 1,024-token sliding-window attention), `DEPTH=3`, `MTPLX_INKLING_PROMPT_FLASH=on`, and persistent RAM + SSD prefix caching.
+
+Endpoints exposed simultaneously:
+- **Built-in Web Chat UI (with thinking blocks, vision & live telemetry):** `http://127.0.0.1:8000/`
+- **OpenAI API (`/v1/chat/completions`, `/v1/responses`):** `http://127.0.0.1:8000/v1`
+- **Anthropic API (`/v1/messages`):** `http://127.0.0.1:8000`
+
+Override defaults anytime via environment variables:
+
+```bash
+PORT=8080 CTX_SIZE=32768 DEPTH=3 ./serve.sh
+```
+
+---
+
+## Connecting Clients & Coding Agents
+
+All launcher scripts use per-run environment overrides and **never modify your existing cloud API settings**.
+
+| Client | Command / Config | Protocol |
+|---|---|---|
+| **Built-in Web UI** | Open `http://127.0.0.1:8000/` | Browser (text + vision) |
+| **Claude Code** | `./clients/claude-code.sh` | Anthropic `/v1/messages` + `ENABLE_TOOL_SEARCH=true` |
+| **Codex CLI** | `./clients/codex.sh` | OpenAI `/v1/responses` |
+| **OpenCode** | `./clients/opencode.sh` | OpenAI `/v1` |
+| **Aider** | `./clients/aider.sh` | OpenAI `/v1` |
+| **Python Streaming CLI** | `python3 clients/client_example.py "Your prompt"` | OpenAI `/v1` (stdlib only) |
+| **IDE / Desktop Apps** *(Zed, Cline, Roo Code, Continue, Cursor, Cherry Studio, AnythingLLM, Open WebUI)* | Base URL `http://127.0.0.1:8000/v1`, Model `inkling-2-mini-cyber-mtplx-optimized-speed`, Key `mtplx-local` | OpenAI `/v1` |
+
+---
+
+## Verified Benchmark Evidence
+
+All API benchmarks run identical deterministic prompts (`temperature=0`, `seed=42`, `max_tokens=256`, `ctx=8192`) via [`benchmarks/bench_api.py`](./benchmarks/bench_api.py). Regenerate the comparison table anytime with:
+
+```bash
+python3 benchmarks/compare.py \
+  results/01_lmstudio_baseline.json \
+  results/03_llama_server_tuned.json \
+  results/04_llama_server_dspark_n3.json \
+  results/06_lmstudio_mlx_mtp.json \
+  results/07_mtplx_cyber_ar.json \
+  results/08_mtplx_cyber_mtp_default.json \
+  results/11_mtplx_cyber_d3_flash.json \
+  results/17_mtplx_cyber_speed_head4_d3_flash.json \
+  results/16_mtplx_cyber_bare_speed_d3_flash.json
+```
+
+### 1. End-to-End Decode Throughput (tok/s)
+
+| Run | Runtime & Quantization | Size | Short (44t) | Medium (1.8Kt) | Shared Prefix (1.8Kt) | Long (7.1Kt) | vs. Baseline |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `01_lmstudio_baseline` | LM Studio `llama.cpp@2.83.0` (`AP-Q3_K_XL` 3-bit, `parallel=4`) | 14.3 GB | 23.26 | 21.95 | 21.80 | 20.59 | baseline |
+| `03_llama_server_tuned` | `llama-server 1.1.0 b12774` (`AP-Q3_K_XL`, `-fa on -np 1 --cache-reuse 256`) | 14.3 GB | 23.88 | 23.51 | 23.38 | 22.23 | +2.7% to +8.0% |
+| `04_llama_server_dspark_n3` | `llama-server 1.1.0` + `DSpark Q8_0` (`--spec-type draft-dspark`, `n_max=3`) | 15.0 GB | 16.23 | 18.75 | 15.96 | 20.02 | -2.8% to -30.2% |
+| `06_lmstudio_mlx_mtp` | LM Studio `mlx-llm@1.15.2` (4-bit attn MLX, **0 MTP tensors**) | 15.6 GB | 32.07 | 30.46 | 30.30 | 29.54 | +37.9% to +43.5% |
+| `07_mtplx_cyber_ar` | `mtplx 2.13.3` AR (**8-bit attn** + native `nvfp4` MoE, 38 Metal kernels) | 17.2 GB | 42.53 | 40.91 | 40.85 | 39.83 | +82.8% to +93.4% |
+| `08_mtplx_cyber_mtp_default` | `mtplx 2.13.3` + 54-tensor block-8 MTP (`depth=3`) | 17.2 GB | 55.02 | 57.59 | 54.60 | 62.31 *(68.2 peak)* | +136.5% to +202.6% |
+| **`11_mtplx_cyber_d3_flash`** | **`mtplx 2.13.3` Optimized-Speed (`8b attn/head`, `D3`, `PROMPT_FLASH=on`)** | **17.2 GB** | **56.41** | **58.13** | **54.59** | **64.51 *(68.4 peak)*** | **2.43×–3.13×** |
+| `17_mtplx_cyber_speed_head4_d3_flash` | `mtplx 2.13.3` Speed-Head4 (`8b attn`, `4b MSE head/embed`, `D3`) | 16.3 GB | **56.54** | **60.73 *(61.4 peak)*** | 53.50 | 60.02 *(62.1 peak)* | **2.43×–2.91×** |
+| `16_mtplx_cyber_bare_speed_d3_flash` | `mtplx 2.13.3` Cyber-Bare-Speed (`4b MSE non-Cyber`, `8b Cyber wo_ud`, `D3`) | **16.1 GB** | 51.77 | 57.72 | **59.95** | 58.27 *(61.8 peak)* | **2.23×–2.83×** |
+
+### 2. Prefill & Prefix-Cache Latency (TTFT)
+
+| Run | 1.8K Cold TTFT | 98%-Shared Prefix TTFT | 7.1K Cold TTFT (PP tok/s) | 7.1K Warm / SSD TTFT |
+|---|---:|---:|---:|---:|
+| `01_lmstudio_baseline` | 9.86s | 3.22s | 51.04s (139 t/s) | 0.25s / — |
+| `03_llama_server_tuned` | 8.85s | 2.85s | 37.03s (192 t/s) | 0.24s / — |
+| `06_lmstudio_mlx_mtp` | 4.17s | 4.12s *(no prefix cache)* | 15.39s (461 t/s) | 15.56s / — |
+| **`11_mtplx_cyber_d3_flash`** | **3.66s (2.69×)** | **0.31s (10.4×)** | **14.41s (492 t/s, 3.54×)** | **0.07s / 1.31s SSD** |
+| `16_mtplx_cyber_bare_speed_d3_flash` | **3.64s (2.71×)** | **0.32s (10.0×)** | **13.82s (513 t/s, 3.69×)** | **0.07s / —** |
+
+### 3. M3 Max Metal MoE Roofline Microbenchmark
+
+Measured directly via [`benchmarks/bench_metal_kernels.py`](./benchmarks/bench_metal_kernels.py) using Inkling-2-Mini's exact MoE geometry (`hidden=2304`, `moe_inter=1152`, `128` experts, `top_k=8`, `48` looped layer passes):
+
+| Format | `B=1` Latency / Layer | 48-Pass MoE Total | Implied Single-Token MoE Ceiling | `B=4` Verify Cost (`B=4 / B=1`) |
+|---|---:|---:|---:|---:|
+| `nvfp4_gs16` *(native)* | 0.397 ms | 19.03 ms | **52.5 tok/s** | **2.05×** |
+| `mxfp4_gs32` | 0.360 ms | 17.27 ms | 57.9 tok/s | 2.01× |
+| `affine_4b_gs64` | 0.353 ms | 16.93 ms | 59.1 tok/s | 1.98× |
+| `affine_4b_gs128` | 0.342 ms | 16.40 ms | 61.0 tok/s | 1.91× |
+
+### 4. M3 Max MTP Draft-Depth Curve (`results/10_mtplx_depth_sweep.json`)
+
+Novel non-repetitive decode prompt (`256` tokens, greedy):
+
+| Depth | `D1` | `D2` | **`D3` (Optimal)** | `D4` | `D5` | `D6` | `D7` | `auto` (`DepthByYield`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Decode (tok/s)** | 52.31 | 52.36 | **57.06** | 53.02 | 50.11 | 44.95 | 40.97 | 52.95 |
+
+---
+
+## Engineering Findings: What Worked vs. What Didn't
+
+1. **Why LM Studio GGUF was stuck at 20–23 tok/s & 51s prefill:** `AP-Q3_K_XL` relies on mixed 3-bit (`iq3_xxs`/`iq3_s`/`q3_K`) Metal shaders and older `llama.cpp` prefill paths, plus LM Studio defaulted to `parallel=4`. Upgrading to `llama.cpp 1.1.0 b12774` with `-fa on -np 1 --cache-reuse 256` gained `+8%` decode and `1.38×` faster 7K prefill (`results/02_llamabench_sweep.json`, `results/03_llama_server_tuned.json`), hitting the GGUF ceiling at ~24.4 tok/s.
+2. **Why `DSpark` speculative decoding slowed `llama.cpp` down (-10% to -30%):** Even with 57.5–65.9% token acceptance, verifying 3–4 tokens simultaneously across a **128-expert sparse MoE** activates ~2.5–3× more distinct experts per pass across 48 looped layers, saturating the 300 GB/s bus faster than `llama.cpp`'s speculative verification pays back (`results/04_llama_server_dspark_n3.json`).
+3. **Why LM Studio MLX stalled at 32 tok/s:** `lmstudio-community/Inkling-2-Mini-MLX-4bit` stripped all 54 `mtp.safetensors` drafter tensors (`mtp_tensors_present: 0`) and had no cross-request prefix KV cache (`4.12s` on shared prefix).
+4. **How `MTPLX 2.13.3` broke past the 52.5 tok/s single-token MoE ceiling to 56–68 tok/s:**
+   - 38 custom Inkling Metal kernels pushed pure AR (`07_mtplx_cyber_ar`) to **42.5 tok/s** (`23.5 ms/tok`, leaving only ~4.5 ms outside MoE across 48 passes).
+   - Preserving all **54 `mtp.safetensors` block-8 Markov drafter tensors** at `depth=3` verifies `B=4` tokens in ~1.98× the MoE time while sharing dense attention, router, and `unembed` reads — lifting decode to **56.4–68.4 tok/s** with zero quality loss.
+   - Tested and rejected experimental knobs that regressed 7K decode on 36 GB RAM: `MTPLX_INKLING_ROUND_COMMIT=1`, `MTPLX_INKLING_ATTEND_C=1` (`results/15`), and `MTPLX_INKLING_DRAFT_TABLE` (`results/14`).
+5. **Zero-quality-loss splice verification & why naive 4-bit breaks Cyber LoRA:**
+   - [`scripts/splice_cyber_mtplx.py`](./scripts/splice_cyber_mtplx.py) applies `sergiogmn`'s exact 6.6 MiB rank-16 LoRA (`layers 4..23 attn.wo_ud`, `alpha=32`, `r=16`, `scale=1.55` → effective scale `3.10`) directly to the 20 8-bit `wo_ud` matrices while keeping all 128 native `nvfp4` MoE experts, vision tower, and 54 MTP tensors **100% bit-identical**.
+   - Measured splice fidelity across all 20 layers at 8-bit: **`amp_ratio = 0.9967–0.9995`**, cosine similarity **`0.80–0.92`** (`q_err/‖ΔW‖ = 0.44–0.76`). By contrast, naive 4-bit MSE re-quantization of `wo_ud` produces quantization noise **`5.0×–8.6×` larger than `‖ΔW‖`**, collapsing LoRA cosine down to **`0.16–0.23`**.
+   - Greedy (`temp=0`) outputs matched pure AR (`07_mtplx_cyber_ar`) character-for-character on **4/4 cases** (`12_mtplx_cyber_d3_flash_dh4`) and **3/4 cases** (`11_mtplx_cyber_d3_flash`, single-word tie-break in `<think>` after 7K tokens).
+6. **Why 56–68 tok/s is the true M3 Max roofline (4-bit vs. 8-bit ablation):**
+   - [`scripts/convert_cyber_bare_speed.py`](./scripts/convert_cyber_bare_speed.py) builds both **`Speed-Head4`** (`16.32 GB`, all 144 attention matrices kept at 8-bit, only `embed` + `unembed` quantized to 4-bit MSE) and **`Cyber-Bare-Speed`** (`16.06 GB`, 126 matrices at 4-bit MSE, all 20 Cyber `wo_ud` preserved at 8-bit).
+   - Microbenchmarking MTPLX's fused Metal kernels explains why 4-bit attention yields only ~2–3.5% faster GPU rounds (`42.0 → 40.9 ms` short, `46.9 → 45.2 ms` 7.1K) instead of a large decode jump: Inkling's `hidden_size = 2304` divides by `256` (hitting MLX's vectorized `qmv_fast` at **8-bit**) but **not `512`** (missing `qmv_fast` at **4-bit**), so `B=4` verify latency is identical (`unembed`: `2.565` vs `2.567 ms`; `wq_du`: `0.404` vs `0.406 ms`), and the unchanged 48-pass `nvfp4` MoE trunk dominates ~80% of round time. Meanwhile, 4-bit attention slightly shifts target logits relative to the BF16 drafter (`46–70%` → `38–62%` acceptance).
+   - **Takeaway:** **`Optimized-Speed`** (`11_mtplx_cyber_d3_flash`, 58.4 tok/s mean / 68.4 peak) is the best all-around tier on 32–36 GB+ Macs; **`Speed-Head4`** (`17`, `-0.9 GB` RAM, 60.7 tok/s @ 1.8K) and **`Cyber-Bare-Speed`** (`16`, `-1.15 GB` RAM, 13.82s 7.1K TTFT, 59.95 tok/s shared-prefix) are ideal when RAM is tight (24 GB Macs) while preserving 8-bit Cyber LoRA fidelity.
+7. **macOS Power Mode trap (`powermode 1` vs `2`):** Back-to-back control checks caught macOS Low Power Mode on AC (`pmset -g` → `powermode 1`) silently throttling the exact same model by **1.55×** (`57.06 → 36.24 tok/s`, `42.0 → 65.1 ms/round`). Always verify Energy Mode is set to **Automatic (`0`)** or **High Power (`2`)** when benchmarking or serving locally.
+
+---
+
+## Repository Layout
+
+```text
+.
+├── setup.sh                      # One-command env sync, download & Cyber LoRA splice
+├── serve.sh                      # Peak 56–68 tok/s MTPLX server (Web UI + OpenAI + Anthropic APIs)
+├── clients/
+│   ├── claude-code.sh            # Launch Claude Code against local MTPLX (Anthropic API + tool search)
+│   ├── codex.sh                  # Launch Codex CLI (OpenAI /v1/responses)
+│   ├── opencode.sh               # Launch OpenCode (OpenAI /v1)
+│   ├── aider.sh                  # Launch Aider (OpenAI /v1)
+│   └── client_example.py         # Zero-dependency Python streaming client
+├── scripts/
+│   ├── download_pack.py          # Downloads Cyber LoRA adapter + chosen MTPLX/MLX base pack
+│   ├── splice_cyber_mtplx.py     # Cyber LoRA -> MTPLX pack splicer (8-bit/BF16 wo_ud)
+│   ├── convert_cyber_bare_speed.py # Local MSE-optimal converter for Speed-Head4 & Cyber-Bare-Speed (preserves 8-bit Cyber wo_ud)
+│   ├── splice_cyber_mlx.py       # Cyber LoRA -> LM Studio MLX-4bit splicer
+│   └── build_draft_table.py      # BPE frequency draft-vocab table generator (experimental)
+├── benchmarks/
+│   ├── bench_api.py              # Reproducible streaming API benchmark harness
+│   ├── bench_metal_kernels.py    # M3 Max Metal mx.gather_qmm MoE roofline microbenchmark
+│   ├── compare.py                # Side-by-side Markdown comparison generator
+│   ├── run_mtplx_bench.py        # Managed mtplx serve benchmark runner
+│   ├── run_server_bench.py       # Managed llama-server benchmark runner
+│   ├── sweep_llamabench.py       # llama-bench Metal flag sweep
+│   ├── sweep_dspark.py           # llama.cpp DSpark draft-length sweep
+│   └── sweep_mtplx_knobs.py      # MTPLX depth (D1–D7, auto) & fast-path sweep
+└── results/                      # Saved JSON benchmark telemetry for every run
+```
+
+---
+
+## Credits & License
+
+- **Author:** [0xroyce](https://github.com/0xroyce)
+- **Cyber LoRA Adapter:** [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF)
+- **Base Model:** [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab, Apache-2.0)
+- **Apple Silicon MTP Runtime & Base Packs:** [`youssofal/MTPLX`](https://github.com/youssofal/MTPLX) & `Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed`
+- **GGUF / LM Studio Baselines:** [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp), [`unsloth/Inkling-2-Mini-GGUF`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF), and `lmstudio-community/Inkling-2-Mini-MLX-4bit`
+- **License:** [Apache-2.0](./LICENSE)
