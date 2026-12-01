@@ -1,10 +1,11 @@
 # Inkling-2-Mini-Cyber Optimisation (Apple Silicon)
 
-**Author:** [0xroyce](https://github.com/0xroyce)  
+**Optimization & Benchmarks:** [0xroyce](https://github.com/0xroyce)  
+**Original Cyber Model:** [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) by **sergiogmn**  
 **Repository:** [https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation](https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation)  
 **Hugging Face Collection:** [0xroyce/Inkling-2-Mini-Cyber (Apple Silicon)](https://huggingface.co/collections/0xroyce/inkling-2-mini-cyber-apple-silicon-6b0efc9c89761023ba579e37)
 
-End-to-end Apple Silicon inference optimization, zero-quality-loss LoRA splicing, hardware roofline profiling, and reproducible benchmarking for [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) (built on Thinking Machines Lab's 26.4B looped sparse MoE `thinkingmachines/Inkling-2-Mini`).
+End-to-end Apple Silicon inference optimization, zero-quality-loss LoRA splicing, hardware roofline profiling, and reproducible benchmarking for **sergiogmn**'s [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) (itself fine-tuned on Thinking Machines Lab's 26.4B looped sparse MoE `thinkingmachines/Inkling-2-Mini`). All credit for the Cyber fine-tune belongs to **sergiogmn**.
 
 Measured on an **Apple M3 Max (14-core CPU, 30-core GPU, 36 GB Unified Memory, 300 GB/s)**:
 
@@ -221,9 +222,9 @@ Novel non-repetitive decode prompt (`256` tokens, greedy):
 
 ## Credits & License
 
-- **Author:** [0xroyce](https://github.com/0xroyce)
-- **Cyber LoRA Adapter:** [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF)
-- **Base Model:** [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab, Apache-2.0)
+- **Original Cyber Model & Fine-Tune:** **sergiogmn** — [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) *(all credit for the Cyber model and adapter goes to sergiogmn)*
+- **Upstream Foundation Model:** [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab, Apache-2.0)
+- **Apple Silicon Optimization, Splicing & Benchmarks:** [0xroyce](https://github.com/0xroyce)
 - **Apple Silicon MTP Runtime & Base Packs:** [`youssofal/MTPLX`](https://github.com/youssofal/MTPLX) & `Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed`
 - **GGUF / LM Studio Baselines:** [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp), [`unsloth/Inkling-2-Mini-GGUF`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF), and `lmstudio-community/Inkling-2-Mini-MLX-4bit`
 - **License:** [Apache-2.0](./LICENSE)
