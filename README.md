@@ -38,7 +38,7 @@ Run directly from Hugging Face in one command:
 uv tool install "mtplx>=2.13.3"
 MTPLX_INKLING_PROMPT_FLASH=on mtplx serve \
   --model 0xroyce/Inkling-2-Mini-Cyber-MTPLX-Optimized-Speed \
-  --generation-mode mtp --depth 3 --context-window 65536 --profile sustained --port 8000
+  --generation-mode mtp --depth 3 --context-window 16384 --profile sustained --port 8000
 ```
 
 ---
@@ -74,7 +74,7 @@ Other supported recipes:
 ./serve.sh
 ```
 
-Defaults to `http://127.0.0.1:8000` with `CTX_SIZE=65536` (64K context uses only ~2 GiB KV cache because 20 of 24 layers use 1,024-token sliding-window attention), `DEPTH=3`, `MTPLX_INKLING_PROMPT_FLASH=on`, and persistent RAM + SSD prefix caching.
+Defaults to `http://127.0.0.1:8000` with `CTX_SIZE=16384` (safe default for 36 GB Macs; use `CTX_SIZE=8192` for strict zero-swap under heavy desktop load or `CTX_SIZE=65536` on 64 GB+ Macs), `DEPTH=3`, `MTPLX_INKLING_PROMPT_FLASH=on`, and persistent RAM + SSD prefix caching.
 
 Endpoints exposed simultaneously:
 - **Built-in Web Chat UI (with thinking blocks, vision & live telemetry):** `http://127.0.0.1:8000/`
@@ -95,13 +95,43 @@ All launcher scripts use per-run environment overrides and **never modify your e
 
 | Client | Command / Config | Protocol |
 |---|---|---|
-| **Built-in Web UI** | Open `http://127.0.0.1:8000/` | Browser (text + vision) |
-| **Claude Code** | `./clients/claude-code.sh` | Anthropic `/v1/messages` + `ENABLE_TOOL_SEARCH=true` |
-| **Codex CLI** | `./clients/codex.sh` | OpenAI `/v1/responses` |
+| **Built-in Web UI** | Open `http://127.0.0.1:8000/` | Browser (text + vision) — **recommended** |
+| **Aider** | `./clients/aider.sh` | OpenAI `/v1` (lean ~1–3K prompts) |
 | **OpenCode** | `./clients/opencode.sh` | OpenAI `/v1` |
-| **Aider** | `./clients/aider.sh` | OpenAI `/v1` |
+| **Codex CLI** | `./clients/codex.sh` | OpenAI `/v1/responses` |
+| **Claude Code** | `./clients/claude-code.sh` | Anthropic `/v1/messages` *(experimental — **not recommended on 36 GB Macs**, see Limitations below)* |
 | **Python Streaming CLI** | `python3 clients/client_example.py "Your prompt"` | OpenAI `/v1` (stdlib only) |
 | **IDE / Desktop Apps** *(Zed, Cline, Roo Code, Continue, Cursor, Cherry Studio, AnythingLLM, Open WebUI)* | Base URL `http://127.0.0.1:8000/v1`, Model `inkling-2-mini-cyber-mtplx-optimized-speed`, Key `mtplx-local` | OpenAI `/v1` |
+
+---
+
+## Honest Limitations & Realistic Expectations
+
+A **2.4×–3.1× speedup** on a 36 GB M3 Max (`23 → 56–68 tok/s`) makes `Inkling-2-Mini-Cyber` **very responsive for interactive chat, security Q&A, single-turn code review, and lightweight single-file edits** — **not** a drop-in local replacement for frontier cloud models inside heavy agentic coding harnesses like Claude Code.
+
+In real-world testing on a 36 GB M3 Max, **Claude Code was not practically usable** against this local setup for four concrete reasons:
+
+1. **Claude Code's 15K–25K token prompts vs. Inkling's ~490 tok/s prefill:**
+   - Claude Code injects **15,000–25,000+ tokens** on Turn 1 (system prompt, tool schemas, workspace context) and grows rapidly to 40K+ tokens after a few file reads.
+   - Because Inkling-2-Mini loops layers 6–17 **3× (48 effective passes)** with custom short convolutions and cross-pass controllers, M3 Max prefills at **`~490–513 tok/s`** (3–4× slower than non-looped MoEs). A cold 20K-token prompt takes **~40–50 seconds** before the first token arrives, and Claude Code's background helper calls (titles, summaries, subagents) compete for the single local slot and can evict the prefix cache, triggering repeated long stalls.
+2. **36 GB Unified Memory swap cliff:**
+   - The weights occupy **15.0–16.0 GiB** on their own. On a 36 GB Mac running macOS + browser/IDE, MTPLX itself flags `8,192` tokens as the safe machine-bound window; pushing a 20K–64K agent session + KV cache + Metal scratch buffers past ~27 GiB forces macOS swap, collapsing throughput from ~60 tok/s down to single digits or triggering HTTP `507` memory rejections.
+3. **Thinking-token latency tax in multi-step tool loops:**
+   - Inkling-2-Mini emits `<think>` reasoning chains before every action. Spending 800–1,500 thinking tokens before *each* read, grep, or edit at ~55–65 tok/s adds **15–30 seconds per micro-step** — turning a 6-step coding task into several minutes.
+4. **3.4B-active model capability ceiling:**
+   - Inference optimization accelerates tok/s without increasing intelligence. A 3.4B-active model with a Cyber LoRA (`scale=1.55`) frequently struggles with Claude Code's strict multi-tool Anthropic schema and multi-file editing discipline compared to frontier models.
+
+### Why M3 Max tops out around ~60–68 tok/s (vs. 1,000–10,000+ tok/s headlines)
+
+Single-user token generation is strictly governed by **memory bandwidth ÷ active bytes per token**:
+- Inkling-2-Mini reads **~2.5 GB of active weights per single-token pass** (NVFP4 MoE across 48 passes + attention + head) and **~5.5 GB per 4-token MTP verify round**.
+- On an **Apple M3 Max (300 GB/s)**, even 100% theoretical bus utilization caps pure AR at ~120 tok/s and real sparse-MoE Metal kernels at **~56–68 tok/s**.
+- Published **1,000–10,000+ tok/s** numbers come from completely different hardware and/or batching regimes:
+  - **10,000+ tok/s aggregate:** Batched datacenter serving (`batch = 64–512` concurrent users) on **8× H200 / 8× B200** nodes (`38–64 TB/s` aggregate HBM3e bandwidth, `130–210×` M3 Max) with vLLM / SGLang / TensorRT-LLM, or prefill-only numbers.
+  - **1,000–3,000+ tok/s single-user:** On-chip SRAM ASICs (Cerebras / Groq, `80–220 TB/s`) or multi-GPU B200 NVLink tensor-parallel deployments (`64 TB/s` + native hardware FP4 Tensor Cores).
+  - **Apple Silicon scaling:** Higher-bandwidth Macs (**M3/M4/M5 Max 546–800 GB/s**, **Ultra 800+ GB/s**) scale roughly linearly with memory bandwidth (~100–130+ tok/s peak on M5 Max 128 GB).
+
+**Practical recommendation:** Use this local Apple Silicon build for **private chat, cybersecurity/engineering Q&A, offline log/code analysis, and lean single-turn edits (`./clients/aider.sh`)**. For heavy Claude Code sessions, use a **server/cloud GPU (RTX 5090 / H100 / B200)** or a **frontier API model**.
 
 ---
 

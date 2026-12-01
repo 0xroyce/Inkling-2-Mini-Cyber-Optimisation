@@ -9,7 +9,7 @@ set -euo pipefail
 #   Terminal 2: ./clients/claude-code.sh
 
 PORT="${PORT:-8000}"
-CTX_SIZE="${CTX_SIZE:-65536}"
+CTX_SIZE="${CTX_SIZE:-16384}"
 MODEL_ID="${MODEL_ID:-inkling-2-mini-cyber-mtplx-optimized-speed}"
 BASE_URL="http://127.0.0.1:${PORT}"
 

@@ -13,11 +13,12 @@ set -euo pipefail
 #   - Anthropic API:         http://127.0.0.1:8000/v1/messages
 #
 # Environment overrides:
-#   PORT=8000 CTX_SIZE=65536 DEPTH=3 RECIPE=optimized-speed ./serve.sh
+#   PORT=8000 CTX_SIZE=16384 DEPTH=3 RECIPE=optimized-speed ./serve.sh
+#   (Use CTX_SIZE=8192 for strict zero-swap on 36 GB Macs, or 65536 on 64 GB+ Macs)
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PORT="${PORT:-8000}"
-CTX_SIZE="${CTX_SIZE:-65536}"
+CTX_SIZE="${CTX_SIZE:-16384}"
 DEPTH="${DEPTH:-3}"
 RECIPE="${RECIPE:-optimized-speed}"
 
