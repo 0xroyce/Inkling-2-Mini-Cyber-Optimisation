@@ -1,7 +1,8 @@
 # Inkling-2-Mini-Cyber Optimisation (Apple Silicon)
 
 **Author:** [0xroyce](https://github.com/0xroyce)  
-**Repository:** [https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation](https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation)
+**Repository:** [https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation](https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation)  
+**Hugging Face Collection:** [0xroyce/Inkling-2-Mini-Cyber (Apple Silicon)](https://huggingface.co/collections/0xroyce/inkling-2-mini-cyber-apple-silicon-6b0efc9c89761023ba579e37)
 
 End-to-end Apple Silicon inference optimization, zero-quality-loss LoRA splicing, hardware roofline profiling, and reproducible benchmarking for [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) (built on Thinking Machines Lab's 26.4B looped sparse MoE `thinkingmachines/Inkling-2-Mini`).
 
@@ -19,7 +20,29 @@ Measured on an **Apple M3 Max (14-core CPU, 30-core GPU, 36 GB Unified Memory, 3
 
 ---
 
-## Quickstart
+## Pre-Built Hugging Face Model Packs (No Local Splicing Needed)
+
+All four pre-spliced Apache-2.0 Apple Silicon packs (preserving `sergiogmn`'s 20 Cyber LoRA target matrices at 8-bit) are published on Hugging Face:
+
+| Hugging Face Repository | Size | M3 Max Decode | Best For |
+|---|---:|---:|---|
+| **[`0xroyce/Inkling-2-Mini-Cyber-MTPLX-Optimized-Speed`](https://huggingface.co/0xroyce/Inkling-2-Mini-Cyber-MTPLX-Optimized-Speed)** | 17.2 GB | **56.4–68.4 tok/s** | Default zero-loss tier (32–36 GB+ Macs) |
+| **[`0xroyce/Inkling-2-Mini-Cyber-MTPLX-Speed-Head4`](https://huggingface.co/0xroyce/Inkling-2-Mini-Cyber-MTPLX-Speed-Head4)** | 16.3 GB | **56.5–61.4 tok/s** | Balanced (`-0.9 GB` RAM, 144/144 attn @ 8-bit) |
+| **[`0xroyce/Inkling-2-Mini-Cyber-MTPLX-Bare-Speed`](https://huggingface.co/0xroyce/Inkling-2-Mini-Cyber-MTPLX-Bare-Speed)** | 16.1 GB | **51.8–61.8 tok/s** | 24 GB Macs (`-1.15 GB` RAM, 13.8s 7K TTFT) |
+| **[`0xroyce/Inkling-2-Mini-Cyber-MLX-4bit`](https://huggingface.co/0xroyce/Inkling-2-Mini-Cyber-MLX-4bit)** | 15.6 GB | **29.5–32.1 tok/s** | Drop-in LM Studio GUI / `mlx-lm` |
+
+Run directly from Hugging Face in one command:
+
+```bash
+uv tool install "mtplx>=2.13.3"
+MTPLX_INKLING_PROMPT_FLASH=on mtplx serve \
+  --model 0xroyce/Inkling-2-Mini-Cyber-MTPLX-Optimized-Speed \
+  --generation-mode mtp --depth 3 --context-window 65536 --profile sustained --port 8000
+```
+
+---
+
+## Quickstart (Build & Splice From Scratch)
 
 Requires **macOS on Apple Silicon** (32 GB+ Unified Memory recommended for `optimized-speed`, 24 GB+ for `bare-speed`) and [`uv`](https://docs.astral.sh/uv/).
 
