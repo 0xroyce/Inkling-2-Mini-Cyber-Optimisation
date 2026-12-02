@@ -131,7 +131,62 @@ Single-user token generation is strictly governed by **memory bandwidth ÷ activ
   - **1,000–3,000+ tok/s single-user:** On-chip SRAM ASICs (Cerebras / Groq, `80–220 TB/s`) or multi-GPU B200 NVLink tensor-parallel deployments (`64 TB/s` + native hardware FP4 Tensor Cores).
   - **Apple Silicon scaling:** Higher-bandwidth Macs (**M3/M4/M5 Max 546–800 GB/s**, **Ultra 800+ GB/s**) scale roughly linearly with memory bandwidth (~100–130+ tok/s peak on M5 Max 128 GB).
 
-**Practical recommendation:** Use this local Apple Silicon build for **private chat, cybersecurity/engineering Q&A, offline log/code analysis, and lean single-turn edits (`./clients/aider.sh`)**. For heavy Claude Code sessions, use a **server/cloud GPU (RTX 5090 / H100 / B200)** or a **frontier API model**.
+**Practical recommendation:** Use `Inkling-2-Mini-Cyber` on Apple Silicon for **private chat, cybersecurity/engineering Q&A, offline log/code analysis, and lean single-turn edits (`./clients/aider.sh`)**. For **Claude Code on a 36 GB Mac**, switch to our **Phase 2 `Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN` + Custom Metal Whole-MoE v7** stack below (**103–118 tok/s** live decode, **5.96s** 6.8K prefill, **18.7 GiB** loaded, **22.5 KB/tok** O(1) GDN KV growth).
+
+---
+
+## Phase 2: Claude Code on 36 GB Mac — `Cyber-Tiel-Coder-35B-A3B` (`103–118 tok/s` + Custom Metal Kernel)
+
+To solve Inkling's 48-pass prefill bottleneck (~490 tok/s) and 36 GB RAM wall for **15K–25K token Claude Code sessions**, we optimized **peculiar-ragdoll**'s [`peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP`](https://huggingface.co/peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP) (MIT license, `Qwen3_5Moe` 35.95B total / 3B active, 30 O(1) Gated DeltaNet + 10 full-attention layers, 256 experts `top_k=8`, 42 native MTP tensors) to the M3 Max hardware roofline:
+
+- **Pre-Built Hugging Face Pack:** **[`0xroyce/Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN`](https://huggingface.co/0xroyce/Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN)** (`18.25 GiB` trunk / `18.7 GiB` loaded, MIT)
+
+### Five Stacked Apple Silicon Optimizations
+
+1. **Zero-Day `mlx-lm`/`mtplx` Trunk-Norm Double-Shift Fix ([`scripts/fix_oq4e_mtp_pack.py`](./scripts/fix_oq4e_mtp_pack.py)):** Upstream `oQ4e-MTP` packs store already-shifted (`+1.0`) trunk norms while keeping 42 `mtp.*` tensors inside trunk shards, causing `mlx_lm.models.qwen3_5_moe.Model.sanitize()` to add `+1.0` a second time (corrupting outputs and collapsing MTP acceptance to `6.25%`). Extracting `mtp.*` into a sidecar `mtp.safetensors` restored coherent outputs and lifted `mtplx tune` to **97.5% MTP1 acceptance / 102.5 tok/s**.
+2. **4-Bit MSE `lm_head` + `embed_tokens` (`Head4`, `-510 MB` RAM):** Verified via [`benchmarks/bench_a3b_metal_kernels.py`](./benchmarks/bench_a3b_metal_kernels.py): `K=2048` hits MLX's vectorized 4-bit `qmv_fast`, cutting `lm_head` latency **1.73×** (`2.19 ms → 1.27 ms`).
+3. **Custom Zero-Copy Metal Whole-MoE Fusion v7 ([`scripts/oq4e_metal_moe.py`](./scripts/oq4e_metal_moe.py), [`scripts/metal_hook/sitecustomize.py`](./scripts/metal_hook/sitecustomize.py)):** `mtplx`'s built-in `MTPLX_A3B_WHOLE_MOE_FUSION` rejects `oQ4e` mixed-precision packs (8-bit `gs=128` `shared_expert` + dense BF16 router). Our custom 2-launch `mlx.fast.metal_kernel` fuses all 8 routed 4-bit `gs=64` experts (pre-scaled zero-shift `qdot4`) **plus** the 9th 8-bit `gs=128` `shared_expert` + weighted combine across all **41/41** MoE blocks (40 trunk + 1 MTP) using **+0.00 GB extra RAM** (zero-copy buffer pointers, 2 rows/simdgroup, hardware-SLC-parallel across verify rows):
+   - Cold-DRAM 40-layer MoE on 20.73 GB real weights: `M=1`: `6.77 → 5.55 ms` (**1.22×**), `M=2`: `7.42 → 5.77 ms` (**1.29×**), `M=3` (`depth=2` verify): `8.92 → 7.10 ms` (**1.26×**, `-1.82 ms/step`).
+4. **Lossless FR-Spec 64K Draft Head Pruning + Blocked-Sequential GDN Prefill:** Enables `MTPLX_FRSPEC_DRAFT=1` + `MTPLX_FRSPEC_VOCAB=builtin:qwen38-code-64k` + `MTPLX_FRSPEC_LEGACY=1` (prunes only the draft head `248K → 64K`, full 248K target verification = exact target distribution) and `MTPLX_GDN_BLOCKED_PREFILL=1` (~8× lower k/q DRAM traffic across all 30 GDN prefill layers).
+5. **Selective 4-Bit MSE `FastGDN` (`18.7 GiB` loaded, `-1.4 GiB` footprint vs `Head4`):** Converts only the 110 large 8-bit GDN (`in_proj_qkv/z/out_proj`) and Full-Attention (`q_proj/o_proj`) projections to 4-bit MSE `gs=64` (every input dim is `2048`/`4096` → hits 4-bit `qmv_fast`) and strips 333 dead BF16 `vision_tower.*` tensors (`-852 MiB` disk), while preserving **246 sensitive modules at exact 8-bit** (`in_proj_a`, `in_proj_b`, `k_proj`, `v_proj`, `shared_expert`, `shared_expert_gate`, `mtp.safetensors`) and leaving all **256 routed experts untouched**. Cuts live verify latency from `18.67 ms → 16.33 ms` (`-2.34 ms/step`).
+
+### Verified `Cyber-Tiel-Coder-35B-A3B` Ablation Ladder (M3 Max 36 GB, `powermode 2`, SSD cache off)
+
+| Run | Stack | Loaded RAM | Short (220t) | 1.8K Context | Shared Prefix (0.13s TTFT) | 6.8K Context | 6.8K Cold / Warm TTFT |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `18_cyber_tiel_35b_mtplx_d2` | Fixed sidecar `oQ4e` (`depth=2`, stock MoE) | 20.6 GiB | 86.28 tok/s | 96.19 tok/s | 84.16 tok/s | 78.69 tok/s | 6.44s / 29 ms |
+| `19_cyber_tiel_35b_head4_d2` | + `Head4` (4b MSE `lm_head` + `embed`) | 20.1 GiB | 87.37 tok/s | 90.56 tok/s | 93.10 tok/s | 82.53 tok/s | 6.36s / 28 ms |
+| `20_cyber_tiel_35b_head4_frspec_gdn_d2` | + Lossless FR-Spec 64K + Blocked GDN | 20.1 GiB | 91.63 tok/s | 96.78 tok/s | 98.06 tok/s | 91.39 tok/s | 6.17s / 28 ms |
+| `22_cyber_tiel_35b_head4_metal_v7_frspec_gdn_d2` | + Custom Metal Whole-MoE v7 (`41/41`, +0 GB) | 20.1 GiB | 89.36 tok/s | 104.18 tok/s | 102.06 tok/s | 95.02 tok/s | 6.18s / 28 ms |
+| **`24_cyber_tiel_35b_head4_fastgdn_metal_v7_frspec_d2`** | **+ Option 1A `FastGDN` (`114.8` warmup, `118.0` codegen)** | **18.7 GiB** | **104.53 tok/s** | **110.69 tok/s** *(111.5 peak)* | **108.60 tok/s** | **102.97 tok/s** *(103.1 peak)* | **5.96s / 11 ms** *(1,139 tok/s PP)* |
+
+### Realistic 16K–22K Claude Code Multi-Turn Workload (`benchmarks/bench_claude_code_16k.py`)
+
+- **16.5K Cold Turn 1 (`16,533` tokens, `results/23`):** `18.93s` cold TTFT (`873–881 tok/s` prefill), **`83.3–86.0 tok/s`** novel decode, **zero new swap** (`-8 MB` delta).
+- **16.5K SSD Warm Restore (`16,384` cached):** **`1.08s` TTFT**, **`85.97 tok/s`** novel decode.
+- **17.7K Warm Tool Follow-Up (`16,384` cached):** **`1.96s` TTFT**, **`71.16 tok/s`** novel code generation (and `200+ tok/s` via MTPLX n-gram lookup when rewriting existing lines from context).
+- **20.5K–22.2K 3-Turn Session (`results/21`):** `23.50s` cold → **`1.63–1.76s` warm TTFT** (`20.5K–21.4K` cached), **`70.8–77.1 tok/s`** decode, zero new swap (`-32 MB` delta).
+- **36 GB Mac Memory Note:** `serve-cyber-tiel.sh` sets `MTPLX_PREFILL_CHUNK_SIZE=512`, `MTPLX_PREFILL_CHUNK_SIZE_DENSE=512`, `MTPLX_SESSION_BANK_MAX_BYTES=1536M`, `--ssd-session-cache on`, and `--allow-swap` (default on) so heavy desktop apps + browser tabs do not trigger false-positive HTTP `507` refusals from MTPLX's conservative `2.44 GiB` flat prefill estimator. With `FastGDN` (`18.7 GiB` weights), `mtplx` gains **+1.4 GiB** of extra session-bank headroom (`5.3G` vs `3.9G`).
+
+### Quickstart (`Cyber-Tiel-Coder-35B-A3B` + Claude Code)
+
+```bash
+# Option A: Pull pre-built FastGDN pack directly from Hugging Face
+.venv/bin/hf download 0xroyce/Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN \
+  --local-dir models/Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN
+
+# Option B: Build locally from upstream peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP
+.venv/bin/python scripts/fix_oq4e_mtp_pack.py \
+  --src-dir models/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP \
+  --out-dir models/Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN \
+  --head4 --fast-gdn --strip-vision
+
+# Terminal 1: Start server (defaults to FastGDN + Metal Whole-MoE v7 + FR-Spec 64K + Blocked GDN)
+./serve-cyber-tiel.sh
+
+# Terminal 2: Launch Claude Code (auto-detects model ID, zero changes to your cloud config)
+./clients/claude-code-tiel.sh
+```
 
 ---
 
@@ -222,15 +277,21 @@ Novel non-repetitive decode prompt (`256` tokens, greedy):
 
 ```text
 .
-├── setup.sh                      # One-command env sync, download & Cyber LoRA splice
-├── serve.sh                      # Peak 56–68 tok/s MTPLX server (Web UI + OpenAI + Anthropic APIs)
+├── setup.sh                      # One-command env sync, download & Cyber LoRA splice (Inkling)
+├── serve.sh                      # Peak 56–68 tok/s Inkling MTPLX server (Web UI + OpenAI + Anthropic)
+├── serve-cyber-tiel.sh           # Peak 103–118 tok/s Cyber-Tiel-35B-A3B server (Custom Metal MoE v7 + FR-Spec + FastGDN)
 ├── clients/
-│   ├── claude-code.sh            # Launch Claude Code against local MTPLX (Anthropic API + tool search)
+│   ├── claude-code-tiel.sh       # Launch Claude Code against Cyber-Tiel-35B-A3B (auto-detects model ID)
+│   ├── claude-code.sh            # Launch Claude Code against Inkling-2-Mini-Cyber
 │   ├── codex.sh                  # Launch Codex CLI (OpenAI /v1/responses)
 │   ├── opencode.sh               # Launch OpenCode (OpenAI /v1)
 │   ├── aider.sh                  # Launch Aider (OpenAI /v1)
 │   └── client_example.py         # Zero-dependency Python streaming client
 ├── scripts/
+│   ├── oq4e_metal_moe.py         # Custom zero-copy Apple Silicon Metal Whole-MoE Fusion v7 kernel (41/41 blocks)
+│   ├── serve_tiel_metal.py       # Non-invasive MTPLX launcher injecting Metal Whole-MoE v7 via sitecustomize
+│   ├── metal_hook/sitecustomize.py # Subprocess-safe lazy import hook for mtplx.runtime.load
+│   ├── fix_oq4e_mtp_pack.py      # Sidecar MTP extractor (fixes trunk double-shift) + --head4 / --fast-gdn / --strip-vision
 │   ├── download_pack.py          # Downloads Cyber LoRA adapter + chosen MTPLX/MLX base pack
 │   ├── splice_cyber_mtplx.py     # Cyber LoRA -> MTPLX pack splicer (8-bit/BF16 wo_ud)
 │   ├── convert_cyber_bare_speed.py # Local MSE-optimal converter for Speed-Head4 & Cyber-Bare-Speed (preserves 8-bit Cyber wo_ud)
@@ -238,23 +299,27 @@ Novel non-repetitive decode prompt (`256` tokens, greedy):
 │   └── build_draft_table.py      # BPE frequency draft-vocab table generator (experimental)
 ├── benchmarks/
 │   ├── bench_api.py              # Reproducible streaming API benchmark harness
-│   ├── bench_metal_kernels.py    # M3 Max Metal mx.gather_qmm MoE roofline microbenchmark
+│   ├── bench_claude_code_16k.py  # Realistic 16K–22K multi-turn Claude Code + swap benchmark
+│   ├── bench_a3b_metal_kernels.py # M3 Max Qwen3.5-35B-A3B Metal roofline microbenchmark
+│   ├── proto_metal_moe.py        # Standalone custom Metal MoE prototype benchmark (242.8 GB/s)
+│   ├── bench_metal_kernels.py    # M3 Max Metal mx.gather_qmm MoE roofline microbenchmark (Inkling)
 │   ├── compare.py                # Side-by-side Markdown comparison generator
 │   ├── run_mtplx_bench.py        # Managed mtplx serve benchmark runner
 │   ├── run_server_bench.py       # Managed llama-server benchmark runner
 │   ├── sweep_llamabench.py       # llama-bench Metal flag sweep
 │   ├── sweep_dspark.py           # llama.cpp DSpark draft-length sweep
 │   └── sweep_mtplx_knobs.py      # MTPLX depth (D1–D7, auto) & fast-path sweep
-└── results/                      # Saved JSON benchmark telemetry for every run
+└── results/                      # Saved JSON benchmark telemetry for every run (01–24)
 ```
 
 ---
 
 ## Credits & License
 
-- **Original Cyber Model & Fine-Tune:** **sergiogmn** — [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) *(all credit for the Cyber model and adapter goes to sergiogmn)*
-- **Upstream Foundation Model:** [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab, Apache-2.0)
-- **Apple Silicon Optimization, Splicing & Benchmarks:** [0xroyce](https://github.com/0xroyce)
-- **Apple Silicon MTP Runtime & Base Packs:** [`youssofal/MTPLX`](https://github.com/youssofal/MTPLX) & `Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed`
+- **Original Inkling Cyber Model & Fine-Tune:** **sergiogmn** — [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) *(all credit for the Inkling Cyber fine-tune and adapter goes to sergiogmn)*
+- **Original Cyber-Tiel-Coder Model:** **peculiar-ragdoll** — [`peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP`](https://huggingface.co/peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ4e-MTP) (MIT, based on Huihui's 35B-A3B architecture)
+- **Upstream Foundation Model (Inkling):** [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Thinking Machines Lab, Apache-2.0)
+- **Apple Silicon Optimization, Custom Metal Whole-MoE Kernel, Splicing & Benchmarks:** [0xroyce](https://github.com/0xroyce)
+- **Apple Silicon MTP Runtime & Base Packs:** [`youssofal/MTPLX`](https://github.com/youssofal/MTPLX), `mlx-lm`, & `Youssofal/Inkling-2-Mini-MTPLX-Optimized-Speed`
 - **GGUF / LM Studio Baselines:** [`ggml-org/llama.cpp`](https://github.com/ggml-org/llama.cpp), [`unsloth/Inkling-2-Mini-GGUF`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF), and `lmstudio-community/Inkling-2-Mini-MLX-4bit`
-- **License:** [Apache-2.0](./LICENSE)
+- **License:** [Apache-2.0](./LICENSE) *(upstream `Cyber-Tiel-Coder-35B-A3B` weights carry MIT)*
