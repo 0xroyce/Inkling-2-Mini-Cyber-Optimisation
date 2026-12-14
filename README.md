@@ -1,4 +1,94 @@
-# Inkling-2-Mini-Cyber Optimisation (Apple Silicon)
+# Inkling and Cyber-Tiel for Apple Silicon
+
+**Chat with an AI on your Mac.** Try **Cyber-Tiel** for quick text answers. Pick **Inkling** if you also want to ask about pictures.
+
+## What got faster?
+
+![Time for a full math answer fell from 7.97 to 2.73 seconds on Cyber-Tiel and from 5.88 to 3.86 on Inkling. Three file follow-ups fell from 22.29 to 0.74 seconds and from 57.56 to 2.82 seconds respectively.](./docs/answer-times.png)
+
+- **Ask a simple question.** We tried [a math question](./results/26_riemann_hypothesis.md) with quick replies turned on. Cyber-Tiel finished in **2.73 seconds** and Inkling in **3.86 seconds**. Quick replies can miss details, so check important answers.
+- **Ask about the same file again.** Put the file before your question so the AI can skip reading most of it again. We timed [three follow-ups](#coding-latency-and-verified-rewrites) after the first question. Together they took **0.74 seconds** on Cyber-Tiel and **2.82 seconds** on Inkling.
+- **Change one line.** Cyber-Tiel can reuse the lines that stay the same. In one repeat test, it returned the edited file in **2.59 seconds** instead of 3.98.
+
+We timed these examples on a 36 GB M3 Max after the model had loaded. Your times may differ.
+
+## Start chatting on your Mac
+
+Click the Apple menu, then **About This Mac**. We recommend an M3 or newer with **36 GB of memory for Cyber-Tiel** or **32 GB for Inkling**. Allow about **25 GB of free storage** for one model and its tools.
+
+### 1. Get ready once
+
+Press **Command + Space**, type **Terminal**, then press **Return**. Copy one box at a time, paste it into Terminal and press **Return**.
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), a tool that sets up Python for you. Then quit and reopen Terminal. Skip this box if you already have uv.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+The next box creates a folder called `MacChat`. If your Mac asks for developer tools, click **Install**, wait, then paste this box again. Skip it if you already set up `MacChat`.
+
+```bash
+git clone https://github.com/0xroyce/Inkling-2-Mini-Cyber-Optimisation.git ~/MacChat &&
+cd ~/MacChat && uv sync --python 3.13
+```
+
+### 2. Pick one model to download
+
+Copy just one box. Wait for the download to finish. You can skip this step next time.
+
+**Cyber-Tiel** · 20.1 GB
+
+```bash
+cd ~/MacChat && .venv/bin/hf download 0xroyce/Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN \
+  --local-dir models/Cyber-Tiel-Coder-35B-A3B-MTPLX-Head4-FastGDN
+```
+
+**Inkling** · 17.2 GB
+
+```bash
+cd ~/MacChat && .venv/bin/hf download 0xroyce/Inkling-2-Mini-Cyber-MTPLX-Optimized-Speed \
+  --local-dir models/Inkling-2-Mini-Cyber-MTPLX-Optimized-Speed
+```
+
+### 3. Start chatting
+
+Run the box that matches your download. **Next time, start here.**
+
+**Cyber-Tiel**
+
+```bash
+cd ~/MacChat && CTX_SIZE=8192 ./serve-cyber-tiel.sh --open-browser
+```
+
+**Inkling**
+
+```bash
+cd ~/MacChat && CTX_SIZE=8192 ./serve.sh --open-browser
+```
+
+Leave Terminal open. The first start can take a minute. When you see **MTPLX is ready**, a chat page should open. If it doesn’t, type `http://127.0.0.1:8000/` into your browser. Type a question and press **Return**.
+
+> Explain the Riemann hypothesis like I'm five. Why do people care about prime numbers?
+
+**To stop**, click Terminal and press **Control + C**. Stop one model before starting the other.
+
+### Want a quicker reply?
+
+In the chat page, click the **three lines** at the top if the settings are hidden. Under **Output**, set **Reasoning** to **Hide thinking**. Choose **Auto** to switch back.
+
+For the quick replies we timed, use Terminal. On Inkling, the command also helps the model skip extra thinking. Leave the first window running, press **Command + N** in Terminal and paste this box into the new window.
+
+```bash
+cd ~/MacChat && .venv/bin/python clients/client_example.py --temperature 0 --no-thinking \
+  "Explain the Riemann hypothesis like I'm five. Why do people care about prime numbers?"
+```
+
+The answer appears in the second window. Put your own question inside the quotes. Remove `--no-thinking` to try the usual setting.
+
+---
+
+## Benchmark details and credits
 
 **Optimization & Benchmarks:** [0xroyce](https://github.com/0xroyce)  
 **Original Cyber Model:** [`sergiogmn/Inkling-2-Mini-Cyber-GGUF`](https://huggingface.co/sergiogmn/Inkling-2-Mini-Cyber-GGUF) by **sergiogmn**  
@@ -19,8 +109,6 @@ Measured on an **Apple M3 Max (14-core CPU, 30-core GPU, 36 GB Unified Memory, 3
 | **Warm / SSD-Cached 7.1K TTFT** | 0.25s *(RAM only)* | **0.07s RAM / 1.31s SSD** | **719× vs. cold** |
 | **Weight Precision** | 3-bit mixed GGUF (`iq3_xxs`/`q3_K`) | **Native `nvfp4` MoE + 8-bit attention** | **Higher precision** |
 
-**[Coding benchmarks for both models](#coding-latency-and-verified-rewrites)** · Putting the source file first cut the time for three short follow-up questions by **20.4× on Inkling** and **30.05× on Cyber-Tiel**. These figures exclude the initial request and measure prefix reuse. For a full-file edit, Cyber-Tiel's optional `REWRITE=1` mode increased decode throughput **1.53×**. Fresh text showed no consistent gain.
-
 ---
 
 ## Pre-Built Hugging Face Model Packs (No Local Splicing Needed)
@@ -34,7 +122,7 @@ All four pre-spliced Apache-2.0 Apple Silicon packs (preserving `sergiogmn`'s 20
 | **[`0xroyce/Inkling-2-Mini-Cyber-MTPLX-Bare-Speed`](https://huggingface.co/0xroyce/Inkling-2-Mini-Cyber-MTPLX-Bare-Speed)** | 16.1 GB | **51.8–61.8 tok/s** | 24 GB Macs (`-1.15 GB` RAM, 13.8s 7K TTFT) |
 | **[`0xroyce/Inkling-2-Mini-Cyber-MLX-4bit`](https://huggingface.co/0xroyce/Inkling-2-Mini-Cyber-MLX-4bit)** | 15.6 GB | **29.5–32.1 tok/s** | Drop-in LM Studio GUI / `mlx-lm` |
 
-Run directly from Hugging Face in one command:
+You can also run Inkling directly from Hugging Face without the project folder.
 
 ```bash
 uv tool install "mtplx>=2.13.3"
@@ -45,7 +133,9 @@ MTPLX_INKLING_PROMPT_FLASH=on mtplx serve \
 
 ---
 
-## Quickstart (Build & Splice From Scratch)
+## Optional build from scratch for Inkling
+
+Skip this section if you downloaded a ready-made model above.
 
 Requires **macOS on Apple Silicon** (32 GB+ Unified Memory recommended for `optimized-speed`, 24 GB+ for `bare-speed`) and [`uv`](https://docs.astral.sh/uv/).
 
@@ -200,7 +290,7 @@ To solve Inkling's 48-pass prefill bottleneck (~490 tok/s) and 36 GB RAM wall fo
 
 ### Put reusable source before the changing question
 
-Start either server and keep it running. The Python client detects the model and sends the full UTF-8 file to `MTPLX_BASE_URL` (default `http://127.0.0.1:8000`). It reports cached tokens, first visible content and total time. The server still processes the file on the first request. Changing the file, switching models or evicting the cache can reduce reuse.
+Start either server and keep it running. If you followed the guide above, open a second Terminal window and run `cd ~/MacChat` first. The Python client detects the model and sends the full UTF-8 file to `MTPLX_BASE_URL` (default `http://127.0.0.1:8000`). It reports cached tokens, first visible content and total time. The server still processes the file on the first request. Changing the file, switching models or evicting the cache can reduce reuse.
 
 ```bash
 python3 clients/client_example.py --context-file scripts/fix_oq4e_mtp_pack.py --temperature 0 --no-thinking \
@@ -224,11 +314,13 @@ On the longer file test, Inkling hit the 64-token limit twice without a visible 
 
 ### Cyber-Tiel full-file rewrites
 
+If you used the guide above, stop the chat with **Control + C** and start it again with this command.
+
 ```bash
-REWRITE=1 ./serve-cyber-tiel.sh
+cd ~/MacChat && REWRITE=1 ./serve-cyber-tiel.sh --open-browser
 ```
 
-This opt-in mode asks MTPLX to propose up to 255 tokens after an exact 16-token prompt match. The target model verifies proposals. Fuzzy matching and artificial stream pacing are off. Requests that rarely copy long spans can waste work, and changing verification widths can change greedy outputs. Use the default launcher for general chat.
+For a different project folder, run `REWRITE=1 ./serve-cyber-tiel.sh` from that folder. This opt-in mode asks MTPLX to propose up to 255 tokens after an exact 16-token prompt match. The target model verifies proposals. Fuzzy matching and artificial stream pacing are off. Requests that rarely copy long spans can waste work, and changing verification widths can change greedy outputs. Use the default launcher for general chat.
 
 For a one-line port change in `benchmarks/run_mtplx_bench.py`, the initial comparison measured 216.06 vs 341.30 tokens/s. A repeat on AC power reversed the run order and measured **229.49 vs 350.49 tokens/s (1.53×)**. Each mean includes one cold prompt and one warm prompt. Every rewrite produced the same 897-token result, matching the edited script except for the final newline. The repeat's cold request fell from 5.78 s to 4.37 s and the warm request from 3.98 s to 2.59 s.
 
@@ -373,7 +465,7 @@ Novel non-repetitive decode prompt (`256` tokens, greedy):
 │   ├── sweep_llamabench.py       # llama-bench Metal flag sweep
 │   ├── sweep_dspark.py           # llama.cpp DSpark draft-length sweep
 │   └── sweep_mtplx_knobs.py      # MTPLX depth (D1–D7, auto) & fast-path sweep
-└── results/                      # Saved JSON benchmark telemetry for every run (01–25)
+└── results/                      # Saved JSON benchmark telemetry for every run (01–26)
 ```
 
 ---
