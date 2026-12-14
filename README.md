@@ -19,6 +19,8 @@ Measured on an **Apple M3 Max (14-core CPU, 30-core GPU, 36 GB Unified Memory, 3
 | **Warm / SSD-Cached 7.1K TTFT** | 0.25s *(RAM only)* | **0.07s RAM / 1.31s SSD** | **719× vs. cold** |
 | **Weight Precision** | 3-bit mixed GGUF (`iq3_xxs`/`q3_K`) | **Native `nvfp4` MoE + 8-bit attention** | **Higher precision** |
 
+**[Coding benchmarks for both models](#coding-latency-and-verified-rewrites)** · Putting the source file first cut the time for three short follow-up questions by **20.4× on Inkling** and **30.05× on Cyber-Tiel**. These figures exclude the initial request and measure prefix reuse. For a full-file edit, Cyber-Tiel's optional `REWRITE=1` mode increased decode throughput **1.53×**. Fresh text showed no consistent gain.
+
 ---
 
 ## Pre-Built Hugging Face Model Packs (No Local Splicing Needed)
@@ -121,11 +123,17 @@ In real-world testing on a 36 GB M3 Max, **Claude Code was not practically usabl
 4. **3.4B-active model capability ceiling:**
    - Inference optimization accelerates tok/s without increasing intelligence. A 3.4B-active model with a Cyber LoRA (`scale=1.55`) frequently struggles with Claude Code's strict multi-tool Anthropic schema and multi-file editing discipline compared to frontier models.
 
-### Why M3 Max tops out around ~60–68 tok/s (vs. 1,000–10,000+ tok/s headlines)
+### How much faster could single-user generation get?
 
-Single-user token generation is strictly governed by **memory bandwidth ÷ active bytes per token**:
-- Inkling-2-Mini reads **~2.5 GB of active weights per single-token pass** (NVFP4 MoE across 48 passes + attention + head) and **~5.5 GB per 4-token MTP verify round**.
-- On an **Apple M3 Max (300 GB/s)**, even 100% theoretical bus utilization caps pure AR at ~120 tok/s and real sparse-MoE Metal kernels at **~56–68 tok/s**.
+A rough bandwidth estimate for fresh text is `300 GB/s × (depth + 1) / GB per target round`. Count the packed tensors and quantization metadata from the local safetensors headers. Assume one read per layer visit, perfect overlap of expert choices across verification rows, perfect acceptance, and free drafts and KV traffic.
+
+| Pack | Optimistic weight traffic per round | Tokens per round | Bandwidth estimate |
+|---|---|---:|---:|
+| Inkling Optimized-Speed | 1.72 GB routed experts (8/128 over 48 visits) + 1.42 GB attention + 0.49 GB head | 4 | ~330 tok/s |
+| Cyber-Tiel FastGDN | 0.57 GB routed experts (8/256 over 40 layers) + 0.91 GB other trunk weights + 0.29 GB head | 3 | ~510 tok/s |
+
+These are optimistic estimates for the current MTP paths. Actual traffic depends on cache hits, routing and context length. Rejected proposals reduce how many tokens each round commits. Long verified prompt copies can exceed the assumed round width.
+
 - Published **1,000–10,000+ tok/s** numbers come from completely different hardware and/or batching regimes:
   - **10,000+ tok/s aggregate:** Batched datacenter serving (`batch = 64–512` concurrent users) on **8× H200 / 8× B200** nodes (`38–64 TB/s` aggregate HBM3e bandwidth, `130–210×` M3 Max) with vLLM / SGLang / TensorRT-LLM, or prefill-only numbers.
   - **1,000–3,000+ tok/s single-user:** On-chip SRAM ASICs (Cerebras / Groq, `80–220 TB/s`) or multi-GPU B200 NVLink tensor-parallel deployments (`64 TB/s` + native hardware FP4 Tensor Cores).
@@ -162,9 +170,7 @@ To solve Inkling's 48-pass prefill bottleneck (~490 tok/s) and 36 GB RAM wall fo
 
 ### Realistic 16K–22K Claude Code Multi-Turn Workload (`benchmarks/bench_claude_code_16k.py`)
 
-- **16.5K Cold Turn 1 (`16,533` tokens, `results/23`):** `18.93s` cold TTFT (`873–881 tok/s` prefill), **`83.3–86.0 tok/s`** novel decode, **zero new swap** (`-8 MB` delta).
-- **16.5K SSD Warm Restore (`16,384` cached):** **`1.08s` TTFT**, **`85.97 tok/s`** novel decode.
-- **17.7K Warm Tool Follow-Up (`16,384` cached):** **`1.96s` TTFT**, **`71.16 tok/s`** novel code generation (and `200+ tok/s` via MTPLX n-gram lookup when rewriting existing lines from context).
+- [Run 23](./results/23_cyber_tiel_35b_claude_code_16k_metal_v7.json) used Head4 with Metal v7. The first 16,533-token prompt took **18.93 s** to first token and decoded at **83.26 tok/s**. The next turns reused 16,384 and 17,408 tokens and took **1.57 s** and **1.40 s** to first token. They repeated the truncated first reply at 199 and 225 tok/s. All three stopped at the token limit.
 - **20.5K–22.2K 3-Turn Session (`results/21`):** `23.50s` cold → **`1.63–1.76s` warm TTFT** (`20.5K–21.4K` cached), **`70.8–77.1 tok/s`** decode, zero new swap (`-32 MB` delta).
 - **36 GB Mac Memory Note:** `serve-cyber-tiel.sh` sets `MTPLX_PREFILL_CHUNK_SIZE=512`, `MTPLX_PREFILL_CHUNK_SIZE_DENSE=512`, `MTPLX_SESSION_BANK_MAX_BYTES=1536M`, `--ssd-session-cache on`, and `--allow-swap` (default on) so heavy desktop apps + browser tabs do not trigger false-positive HTTP `507` refusals from MTPLX's conservative `2.44 GiB` flat prefill estimator. With `FastGDN` (`18.7 GiB` weights), `mtplx` gains **+1.4 GiB** of extra session-bank headroom (`5.3G` vs `3.9G`).
 
@@ -190,9 +196,65 @@ To solve Inkling's 48-pass prefill bottleneck (~490 tok/s) and 36 GB RAM wall fo
 
 ---
 
+## Coding latency and verified rewrites
+
+### Put reusable source before the changing question
+
+Start either server and keep it running. The Python client detects the model and sends the full UTF-8 file to `MTPLX_BASE_URL` (default `http://127.0.0.1:8000`). It reports cached tokens, first visible content and total time. The server still processes the file on the first request. Changing the file, switching models or evicting the cache can reduce reuse.
+
+```bash
+python3 clients/client_example.py --context-file scripts/fix_oq4e_mtp_pack.py --temperature 0 --no-thinking \
+  "Which command-line flag removes vision weights? Return only the flag."
+python3 clients/client_example.py --context-file scripts/fix_oq4e_mtp_pack.py --temperature 0 --no-thinking \
+  "What is the default worker count of _quant4_mse? Return only the number."
+```
+
+[Run 25](./results/25_local_coding.json) compared four **different** questions about that source file. Each order started cold. The table measures the combined wall time for questions 2–4, including generation through the end of each stream. Both orders used greedy decoding with the same direct-answer options for each model.
+
+| Model | Question first | File first | Follow-up speedup | Cached tokens per follow-up |
+|---|---:|---:|---:|---:|
+| Cyber-Tiel FastGDN | 22.29 s | 0.74 s | 30.05× | 4,864 |
+| Inkling Optimized-Speed | 57.56 s | 2.82 s | 20.40× | 5,937 |
+
+Both models gave identical, correct answers to the three follow-ups. Including the initial request, Inkling took 74.62 s vs 19.75 s (3.78×), passing all checks. Cyber-Tiel took 29.95 s vs 8.30 s. Its question-first reply to the first prompt enclosed the correct flag in backticks and failed the strict format check. These savings come from MTPLX reusing the prompt prefix. Long generated answers spend a larger fraction of their time decoding.
+
+Use `--no-thinking` selectively. On three short tasks run twice each, `bench_answers.py` compared the API's `enable_thinking` flag alone. Cyber-Tiel passed 6/6 with reasoning enabled and 4/6 with it disabled, missing a Python slice twice. Inkling passed 4/6 with reasoning enabled and 6/6 with it disabled, repeating a number twice in the reasoning-enabled trials.
+
+On the longer file test, Inkling hit the 64-token limit twice without a visible answer when using `enable_thinking=false` alone. For a matching local Inkling pack, the client's `--no-thinking` option and the graded coding benchmark also apply a `-100` logit bias to the tokenizer's `<|content_thinking|>` marker. This changes sampling and can slow long replies by disabling fused round replay. Other models or missing local tokenizers get only `enable_thinking=false`. Omitting the client flag preserves the server default.
+
+### Cyber-Tiel full-file rewrites
+
+```bash
+REWRITE=1 ./serve-cyber-tiel.sh
+```
+
+This opt-in mode asks MTPLX to propose up to 255 tokens after an exact 16-token prompt match. The target model verifies proposals. Fuzzy matching and artificial stream pacing are off. Requests that rarely copy long spans can waste work, and changing verification widths can change greedy outputs. Use the default launcher for general chat.
+
+For a one-line port change in `benchmarks/run_mtplx_bench.py`, the initial comparison measured 216.06 vs 341.30 tokens/s. A repeat on AC power reversed the run order and measured **229.49 vs 350.49 tokens/s (1.53×)**. Each mean includes one cold prompt and one warm prompt. Every rewrite produced the same 897-token result, matching the edited script except for the final newline. The repeat's cold request fell from 5.78 s to 4.37 s and the warm request from 3.98 s to 2.59 s.
+
+On fresh text in the AC repeat, the same switch moved short decode from 77.02 to 78.54 tokens/s and medium decode from 78.56 to 75.33 tokens/s. The reasoning hashes changed. Both fresh-text tests hit 256 tokens before any answer content, so they measure throughput only.
+
+### Reproduce the comparisons
+
+Run 25 used a 36 GiB M3 Max in Low Power Mode with memory pressure, MTPLX 2.13.3 and MLX 0.32.2. The initial baseline started on battery and later runs started on AC. These small samples are specific to this machine and workload. The earlier high-power measurements have different conditions.
+
+```bash
+# Terminal 1. Start one server at a time. Restart before each lookup test.
+export MTPLX_CCOPY_PROF=1 MTPLX_COMPILED_VERIFY_STATS=1
+CTX_SIZE=8192 ./serve-cyber-tiel.sh --ssd-session-cache off
+# Or use CTX_SIZE=8192 ./serve.sh --ssd-session-cache off for Inkling.
+
+# Terminal 2. Use a fresh output name per model and configuration.
+python3 benchmarks/bench_coding.py --suite lookup --out results/lookup.json
+python3 benchmarks/bench_answers.py --out results/answers.json
+python3 benchmarks/bench_coding.py --suite decode --out results/default-decode.json
+# Restart Cyber-Tiel with REWRITE=1 and repeat the decode suite.
+python3 benchmarks/bench_coding.py --suite decode --out results/rewrite-decode.json
+```
+
 ## Verified Benchmark Evidence
 
-All API benchmarks run identical deterministic prompts (`temperature=0`, `seed=42`, `max_tokens=256`, `ctx=8192`) via [`benchmarks/bench_api.py`](./benchmarks/bench_api.py). Regenerate the comparison table anytime with:
+The historical quick suite uses deterministic prompts (`temperature=0`, `seed=42`, `max_tokens=256`) via [`benchmarks/bench_api.py`](./benchmarks/bench_api.py). TTFT includes reasoning. All 16 trials in runs 11 and 24 stopped at the token limit with zero answer characters. New runs also record `first_content_s`, which is null if no nonblank answer arrived. Regenerate the comparison table with the following command.
 
 ```bash
 python3 benchmarks/compare.py \
@@ -265,7 +327,7 @@ Novel non-repetitive decode prompt (`256` tokens, greedy):
    - [`scripts/splice_cyber_mtplx.py`](./scripts/splice_cyber_mtplx.py) applies `sergiogmn`'s exact 6.6 MiB rank-16 LoRA (`layers 4..23 attn.wo_ud`, `alpha=32`, `r=16`, `scale=1.55` → effective scale `3.10`) directly to the 20 8-bit `wo_ud` matrices while keeping all 128 native `nvfp4` MoE experts, vision tower, and 54 MTP tensors **100% bit-identical**.
    - Measured splice fidelity across all 20 layers at 8-bit: **`amp_ratio = 0.9967–0.9995`**, cosine similarity **`0.80–0.92`** (`q_err/‖ΔW‖ = 0.44–0.76`). By contrast, naive 4-bit MSE re-quantization of `wo_ud` produces quantization noise **`5.0×–8.6×` larger than `‖ΔW‖`**, collapsing LoRA cosine down to **`0.16–0.23`**.
    - Greedy (`temp=0`) outputs matched pure AR (`07_mtplx_cyber_ar`) character-for-character on **4/4 cases** (`12_mtplx_cyber_d3_flash_dh4`) and **3/4 cases** (`11_mtplx_cyber_d3_flash`, single-word tie-break in `<think>` after 7K tokens).
-6. **Why 56–68 tok/s is the true M3 Max roofline (4-bit vs. 8-bit ablation):**
+6. **Why the 4-bit attention variant stayed near 56–68 tok/s on M3 Max:**
    - [`scripts/convert_cyber_bare_speed.py`](./scripts/convert_cyber_bare_speed.py) builds both **`Speed-Head4`** (`16.32 GB`, all 144 attention matrices kept at 8-bit, only `embed` + `unembed` quantized to 4-bit MSE) and **`Cyber-Bare-Speed`** (`16.06 GB`, 126 matrices at 4-bit MSE, all 20 Cyber `wo_ud` preserved at 8-bit).
    - Microbenchmarking MTPLX's fused Metal kernels explains why 4-bit attention yields only ~2–3.5% faster GPU rounds (`42.0 → 40.9 ms` short, `46.9 → 45.2 ms` 7.1K) instead of a large decode jump: Inkling's `hidden_size = 2304` divides by `256` (hitting MLX's vectorized `qmv_fast` at **8-bit**) but **not `512`** (missing `qmv_fast` at **4-bit**), so `B=4` verify latency is identical (`unembed`: `2.565` vs `2.567 ms`; `wq_du`: `0.404` vs `0.406 ms`), and the unchanged 48-pass `nvfp4` MoE trunk dominates ~80% of round time. Meanwhile, 4-bit attention slightly shifts target logits relative to the BF16 drafter (`46–70%` → `38–62%` acceptance).
    - **Takeaway:** **`Optimized-Speed`** (`11_mtplx_cyber_d3_flash`, 58.4 tok/s mean / 68.4 peak) is the best all-around tier on 32–36 GB+ Macs; **`Speed-Head4`** (`17`, `-0.9 GB` RAM, 60.7 tok/s @ 1.8K) and **`Cyber-Bare-Speed`** (`16`, `-1.15 GB` RAM, 13.82s 7.1K TTFT, 59.95 tok/s shared-prefix) are ideal when RAM is tight (24 GB Macs) while preserving 8-bit Cyber LoRA fidelity.
@@ -298,7 +360,9 @@ Novel non-repetitive decode prompt (`256` tokens, greedy):
 │   ├── splice_cyber_mlx.py       # Cyber LoRA -> LM Studio MLX-4bit splicer
 │   └── build_draft_table.py      # BPE frequency draft-vocab table generator (experimental)
 ├── benchmarks/
-│   ├── bench_api.py              # Reproducible streaming API benchmark harness
+│   ├── bench_api.py              # Streaming API throughput and time to first answer content
+│   ├── bench_answers.py          # Reasoning on/off with strict short-answer checks
+│   ├── bench_coding.py           # File-first reuse, fresh decode and verified rewrite tests
 │   ├── bench_claude_code_16k.py  # Realistic 16K–22K multi-turn Claude Code + swap benchmark
 │   ├── bench_a3b_metal_kernels.py # M3 Max Qwen3.5-35B-A3B Metal roofline microbenchmark
 │   ├── proto_metal_moe.py        # Standalone custom Metal MoE prototype benchmark (242.8 GB/s)
@@ -309,7 +373,7 @@ Novel non-repetitive decode prompt (`256` tokens, greedy):
 │   ├── sweep_llamabench.py       # llama-bench Metal flag sweep
 │   ├── sweep_dspark.py           # llama.cpp DSpark draft-length sweep
 │   └── sweep_mtplx_knobs.py      # MTPLX depth (D1–D7, auto) & fast-path sweep
-└── results/                      # Saved JSON benchmark telemetry for every run (01–24)
+└── results/                      # Saved JSON benchmark telemetry for every run (01–25)
 ```
 
 ---

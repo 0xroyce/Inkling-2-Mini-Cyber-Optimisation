@@ -31,6 +31,10 @@ esac
 
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 
+if pmset -g 2>/dev/null | grep -Eq '^[[:space:]]*powermode[[:space:]]+1[[:space:]]*$'; then
+  echo "Low Power Mode is active. For peak throughput, select Automatic or High Power in System Settings." >&2
+fi
+
 if [[ ! -d "$MODEL" ]]; then
   echo "Model directory not found: $MODEL" >&2
   echo "Run ./setup.sh --recipe $RECIPE first." >&2

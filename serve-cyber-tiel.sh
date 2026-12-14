@@ -15,6 +15,7 @@ set -euo pipefail
 # Usage:
 #   Terminal 1: ./serve-cyber-tiel.sh                # default: fast-gdn (18.7 GiB, 103-118 tok/s)
 #   Terminal 1: RECIPE=head4 ./serve-cyber-tiel.sh   # 8-bit GDN/Attn fallback (20.1 GiB)
+#   Terminal 1: REWRITE=1 ./serve-cyber-tiel.sh      # opt in for mostly unchanged files
 #   Terminal 2: ./clients/claude-code-tiel.sh        # auto-detects active model ID
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -33,6 +34,10 @@ esac
 
 MODEL="${MODEL:-$DEFAULT_MODEL}"
 
+if pmset -g 2>/dev/null | grep -Eq '^[[:space:]]*powermode[[:space:]]+1[[:space:]]*$'; then
+  echo "Low Power Mode is active. For peak throughput, select Automatic or High Power in System Settings." >&2
+fi
+
 if [[ ! -d "$MODEL" ]]; then
   echo "Model directory not found: $MODEL" >&2
   echo "Run scripts/fix_oq4e_mtp_pack.py to build it." >&2
@@ -47,6 +52,16 @@ export MTPLX_GDN_BLOCKED_PREFILL="${MTPLX_GDN_BLOCKED_PREFILL:-1}"
 export MTPLX_PREFILL_CHUNK_SIZE="${MTPLX_PREFILL_CHUNK_SIZE:-512}"
 export MTPLX_PREFILL_CHUNK_SIZE_DENSE="${MTPLX_PREFILL_CHUNK_SIZE_DENSE:-512}"
 export MTPLX_SESSION_BANK_MAX_BYTES="${MTPLX_SESSION_BANK_MAX_BYTES:-1536M}"
+
+# Enable wide, target-verified proposals only for long verbatim prompt matches.
+# A bad match can waste a full verification pass on open-ended generation.
+if [[ "${REWRITE:-0}" == "1" ]]; then
+  export MTPLX_RAMP_ENABLED="${MTPLX_RAMP_ENABLED:-1}"
+  export MTPLX_RAMP_BLOCK="${MTPLX_RAMP_BLOCK:-255}"
+  export MTPLX_RAMP_FUZZY="${MTPLX_RAMP_FUZZY:-0}"
+  export MTPLX_CONTEXT_COPY_NGMIN="${MTPLX_CONTEXT_COPY_NGMIN:-16}"
+  export MTPLX_STREAM_PACER="${MTPLX_STREAM_PACER:-0}"
+fi
 
 EXTRA_ARGS=()
 if [[ "$ALLOW_SWAP" != "0" ]]; then

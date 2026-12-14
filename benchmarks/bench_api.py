@@ -4,7 +4,7 @@ Apples-to-apples LLM inference benchmark harness for OpenAI-compatible servers
 (LM Studio, llama-server, Ollama, mlx_lm.server, oMLX).
 
 Measures:
-  - TTFT (Time to First Token)
+  - TTFT (including reasoning) and time to first nonblank answer content
   - Prefill throughput (prompt tok/s) when server timings/stats are available
   - Decode throughput (generation tok/s) — both client-measured and server-reported
   - Inter-token latency (ms/tok)
@@ -15,8 +15,8 @@ Measures:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import os
 import statistics
 import sys
 import time
@@ -140,6 +140,7 @@ def stream_chat_completion(
     seed: int = 42,
     timeout: float = 300.0,
     extra_body: dict[str, Any] | None = None,
+    include_content: bool = False,
 ) -> dict[str, Any]:
     url = base_url.rstrip("/") + endpoint
     payload: dict[str, Any] = {
@@ -164,6 +165,7 @@ def stream_chat_completion(
 
     t_start = time.perf_counter()
     t_first_token: float | None = None
+    t_first_content: float | None = None
     token_timestamps: list[float] = []
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -186,6 +188,8 @@ def stream_chat_completion(
             except json.JSONDecodeError:
                 continue
 
+            if event.get("error"):
+                raise RuntimeError(f"Streaming error: {event['error']}")
             if event.get("usage"):
                 usage = event["usage"]
             if event.get("timings"):
@@ -208,6 +212,8 @@ def stream_chat_completion(
                     token_timestamps.append(now)
                     chunk_count += 1
                     if c:
+                        if t_first_content is None and c.strip():
+                            t_first_content = now
                         content_parts.append(c)
                     if r:
                         reasoning_parts.append(r)
@@ -273,6 +279,9 @@ def stream_chat_completion(
         "stream_chunks": chunk_count,
         "finish_reason": finish_reason,
         "ttft_s": round(ttft_s, 4),
+        "first_content_s": (
+            round(t_first_content - t_start, 4) if t_first_content is not None else None
+        ),
         "gen_s": round(gen_s, 4),
         "total_s": round(total_s, 4),
         "client_decode_tps": round(client_decode_tps, 2),
@@ -285,7 +294,10 @@ def stream_chat_completion(
         "draft_total": draft_total,
         "reasoning_chars": len(reasoning_text),
         "content_chars": len(content_text),
+        "content_sha256": hashlib.sha256(content_text.encode()).hexdigest(),
+        "reasoning_sha256": hashlib.sha256(reasoning_text.encode()).hexdigest(),
         "sample_output": (content_text or reasoning_text)[:280],
+        **({"content": content_text} if include_content else {}),
         "raw_timings": timings,
         "raw_stats": stats,
     }
@@ -360,7 +372,8 @@ def main() -> int:
             )
             print(
                 f"  prompt={trial['prompt_tokens']}t, gen={trial['completion_tokens']}t, "
-                f"TTFT={trial['ttft_s']:.2f}s, decode={dec:.2f} tok/s{pp}",
+                f"TTFT={trial['ttft_s']:.2f}s, decode={dec:.2f} tok/s{pp}, "
+                f"content={trial['content_chars']} chars, finish={trial['finish_reason']}",
                 flush=True,
             )
 
